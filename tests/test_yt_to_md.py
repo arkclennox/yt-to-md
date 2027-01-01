@@ -315,3 +315,224 @@ def test_bad_cookie_file_rejected_without_echo(tmp_path, text):
     with pytest.raises(ValueError) as exc:
         y.cookie_args(str(source), tmp_path)
     assert "bukan cookie" not in str(exc.value)
+
+
+# --- Daftar link (--list) ---
+
+IDS = [f"video{i:06d}" for i in range(6)]
+
+
+@pytest.fixture
+def batch(cli, monkeypatch, tmp_path):
+    """Jalankan --list; kembalikan (kode, ID yang diambil, jeda yang dilakukan)."""
+    errors, fetched, sleeps = {}, [], []
+
+    def fake_transcript(vid, langs):
+        fetched.append(vid)
+        if vid in errors:
+            raise errors[vid]
+        return SEGMENTS
+
+    monkeypatch.setattr(y, "fetch_metadata", lambda url, vid: y.VideoMetadata(vid, url, title="Judul"))
+    monkeypatch.setattr(y, "fetch_transcript", fake_transcript)
+    monkeypatch.setattr(y.time, "sleep", sleeps.append)
+    source = tmp_path / "daftar.txt"
+    source.write_text("".join(f"https://www.youtube.com/watch?v={vid}\n" for vid in IDS))
+
+    def run(*flags):
+        fetched.clear()
+        sleeps.clear()
+        return y.main(["--list", str(source), *flags]), list(fetched), list(sleeps)
+
+    run.errors, run.source = errors, source
+    return run
+
+
+def test_read_link_list(tmp_path, capsys):
+    source = tmp_path / "d.txt"
+    source.write_text(
+        f"\ufeffhttps://www.youtube.com/watch?v={IDS[0]}\r\n\n# komentar\n"
+        f"https://www.youtube.com/shorts/{IDS[1]} | 20261219 | 1:13 | 10 | Judul # satu\n"
+        f"bukan link\nhttps://youtu.be/{IDS[0]}\n",
+        encoding="utf-8",
+    )
+    assert y.read_link_list(source) == [IDS[0], IDS[1]]
+    assert "Baris 5" in capsys.readouterr().err
+
+
+def test_list_resumes_where_it_stopped(batch, capsys, tmp_path):
+    code, fetched, sleeps = batch("--limit", "2", "--delay", "10")
+    assert (code, fetched) == (0, IDS[:2])
+    # Jeda hanya di antara video, tidak setelah yang terakhir.
+    assert len(sleeps) == 1 and 10 <= sleeps[0] <= 15
+    out = capsys.readouterr()
+    assert out.out.splitlines() == [
+        str(tmp_path / "output" / f"judul-{vid}.transkrip.md") for vid in IDS[:2]
+    ]
+    assert "sisa 4" in out.err
+    assert batch("--limit", "2")[1] == IDS[2:4]
+    assert batch()[1] == IDS[4:]
+    assert batch()[:2] == (0, [])
+
+
+def test_list_stops_when_blocked(batch, capsys):
+    batch.errors[IDS[1]] = y.BlockedError("429")
+    code, fetched, _ = batch()
+    assert (code, fetched) == (1, IDS[:2])
+    assert "YouTube memblokir" in capsys.readouterr().err
+    batch.errors.clear()
+    assert batch()[1] == IDS[1:]
+
+
+def test_list_remembers_videos_without_transcript(batch, tmp_path):
+    from youtube_transcript_api import TranscriptsDisabled
+
+    batch.errors[IDS[0]] = TranscriptsDisabled(IDS[0])
+    code, fetched, _ = batch()
+    assert (code, fetched) == (0, IDS)
+    assert IDS[0] in (tmp_path / "output" / "tanpa-transkrip.txt").read_text()
+    assert batch()[1] == []
+
+
+def test_list_remembers_empty_transcript(batch, monkeypatch):
+    monkeypatch.setattr(y, "fetch_transcript", lambda vid, langs: [])
+    assert batch("--limit", "1")[0] == 0
+    monkeypatch.setattr(y, "fetch_transcript", lambda vid, langs: SEGMENTS)
+    assert len(y.saved_ids(y.Path("output"))) == 1
+
+
+def test_list_retries_temporary_failures(batch):
+    batch.errors[IDS[0]] = RuntimeError("koneksi putus")
+    code, fetched, _ = batch()
+    assert (code, fetched) == (1, IDS)
+    batch.errors.clear()
+    assert batch()[1] == IDS[:1]
+
+
+def test_list_stops_after_repeated_failures(batch):
+    batch.errors.update({vid: RuntimeError("koneksi putus") for vid in IDS})
+    code, fetched, _ = batch()
+    assert (code, fetched) == (1, IDS[:3])
+
+
+def test_list_interrupt_keeps_progress(batch):
+    batch.errors[IDS[1]] = KeyboardInterrupt()
+    assert batch()[0] == 130
+    batch.errors.clear()
+    assert batch()[1] == IDS[1:]
+
+
+def test_list_without_valid_links(batch, capsys):
+    batch.source.write_text("halo\n")
+    assert batch()[0] == 1
+    assert "link" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("args", [
+    [], [VID, "--list", "d.txt"], ["--list", "d.txt", "--stdout"], ["--list", "d.txt", "-o", "x.md"],
+    ["--list", "d.txt", "--ai"], ["--list", "d.txt", "--no-ai"], ["--list", "d.txt", "--limit", "0"],
+    ["--list", "d.txt", "--delay", "-1"], [VID, "--limit", "3"],
+])
+def test_list_invalid_arguments(cli, args):
+    with pytest.raises(SystemExit) as exc:
+        cli(args)
+    assert exc.value.code == 2
+
+
+@pytest.mark.parametrize("message,kind", [
+    ("Video unavailable. This content isn't available, try again later. "
+     "The current session has been rate-limited by YouTube", y.BlockedError),
+    ("Private video. Sign in if you've been granted access", y.NoTranscriptError),
+    ("Video unavailable. This video has been removed by the uploader", y.NoTranscriptError),
+])
+def test_yt_dlp_error_kinds(monkeypatch, message, kind):
+    class Proc:
+        returncode, stdout, stderr = 1, "", f"ERROR: [youtube] x: {message}"
+
+    monkeypatch.setattr(y.subprocess, "run", lambda *a, **k: Proc())
+    with pytest.raises(kind):
+        y.run_yt_dlp([])
+
+
+# --- Link channel (--channel) ---
+
+@pytest.mark.parametrize("value,url,name", [
+    ("@Nama.Kanal", "https://www.youtube.com/@Nama.Kanal", "Nama.Kanal"),
+    ("https://www.youtube.com/@Nama", "https://www.youtube.com/@Nama", "Nama"),
+    ("youtube.com/@Nama/featured?si=x", "https://www.youtube.com/@Nama", "Nama"),
+    ("m.youtube.com/@Nama/shorts/", "https://www.youtube.com/@Nama/shorts", "Nama-shorts"),
+    ("https://www.youtube.com/channel/UCabc_-1", "https://www.youtube.com/channel/UCabc_-1", "UCabc_-1"),
+    ("https://www.youtube.com/c/Nama/videos", "https://www.youtube.com/c/Nama/videos", "Nama-videos"),
+    ("https://www.youtube.com/@%E6%97%A5%E6%9C%AC", "https://www.youtube.com/@%E6%97%A5%E6%9C%AC", "日本"),
+])
+def test_parse_channel(value, url, name):
+    assert y.parse_channel(value) == (url, name)
+
+
+@pytest.mark.parametrize("value", [
+    "", "@", "Nama", "https://example.com/@Nama", f"https://www.youtube.com/watch?v={VID}",
+    "https://www.youtube.com/channel/", "https://www.youtube.com/@..", "--exec",
+])
+def test_parse_channel_rejected(value):
+    with pytest.raises(ValueError):
+        y.parse_channel(value)
+
+
+@pytest.fixture
+def channel(cli, monkeypatch):
+    calls = []
+    links = [f"https://www.youtube.com/watch?v={IDS[0]}", f"https://www.youtube.com/shorts/{IDS[1]}"]
+
+    def fake(args, timeout=120):
+        calls.append(args)
+        return "\n".join([*links, links[0]]) + "\n"
+
+    monkeypatch.setattr(y, "run_yt_dlp", fake)
+    return calls
+
+
+def test_channel_file_works_with_list(channel, capsys, tmp_path):
+    assert y.main(["--channel", "@Nama"]) == 0
+    path = tmp_path / "output" / "Nama-link.txt"
+    out = capsys.readouterr()
+    assert out.out == f"{path}\n" and "2 link" in out.err
+    assert y.read_link_list(path) == IDS[:2]
+    assert channel[0][-1] == "https://www.youtube.com/@Nama"
+    # Mengulang memperbarui daftar, bukan menambah di bawahnya.
+    assert y.main(["--channel", "@Nama"]) == 0
+    assert len(path.read_text().splitlines()) == 2
+
+
+def test_channel_output_options(channel, capsys, tmp_path):
+    assert y.main(["--channel", "@Nama", "-o", "x/a.txt"]) == 0
+    assert (tmp_path / "x/a.txt").exists()
+    capsys.readouterr()
+    assert y.main(["--channel", "@Nama", "--stdout"]) == 0
+    assert len(capsys.readouterr().out.splitlines()) == 2
+    assert not (tmp_path / "output").exists()
+
+
+def test_channel_uses_cookies_only_when_requested(channel):
+    y.main(["--channel", "@Nama"])
+    y.main(["--channel", "@Nama", "--cookies", "chrome"])
+    assert ["--cookies-from-browser" in args for args in channel] == [False, True]
+
+
+@pytest.mark.parametrize("error,text", [
+    (y.BlockedError("429"), "YouTube memblokir"), (RuntimeError("HTTP Error 404"), "404"),
+])
+def test_channel_failure_writes_nothing(cli, monkeypatch, capsys, tmp_path, error, text):
+    def fail(args, timeout=120):
+        raise error
+
+    monkeypatch.setattr(y, "run_yt_dlp", fail)
+    assert y.main(["--channel", "@Nama"]) == 1
+    assert text in capsys.readouterr().err
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("extra", [[VID], ["--list", "d.txt"], ["--ai"], ["--no-ai"], ["--limit", "3"]])
+def test_channel_invalid_arguments(cli, extra):
+    with pytest.raises(SystemExit) as exc:
+        cli(["--channel", "@Nama", *extra])
+    assert exc.value.code == 2

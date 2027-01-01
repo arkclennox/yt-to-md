@@ -10,10 +10,12 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import random
 import re
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.parse
 import urllib.request
 from collections import Counter
@@ -33,6 +35,25 @@ COOKIE_BROWSERS = {
 
 class BlockedError(RuntimeError):
     """YouTube menolak permintaan dari IP atau akun ini."""
+
+
+class NoTranscriptError(RuntimeError):
+    """Video ini tidak punya transkrip yang bisa diambil; mengulang tidak akan membantu."""
+
+
+# Nama kelas youtube-transcript-api (IpBlocked adalah turunan RequestBlocked) dan milik tool ini.
+BLOCKED_ERRORS = {"RequestBlocked", "BlockedError"}
+PERMANENT_ERRORS = {
+    "NoTranscriptError", "TranscriptsDisabled", "NoTranscriptFound",
+    "VideoUnavailable", "VideoUnplayable", "AgeRestricted",
+}
+TRANSCRIPT_SUFFIX = ".transkrip.md"
+NO_TRANSCRIPT_FILE = "tanpa-transkrip.txt"
+MAX_FAILURES_IN_A_ROW = 3
+
+
+def is_error(err: BaseException, names: set[str]) -> bool:
+    return any(cls.__name__ in names for cls in type(err).__mro__)
 
 
 @dataclass
@@ -78,6 +99,30 @@ def extract_video_id(url_or_id: str) -> str:
     if not VIDEO_ID_RE.fullmatch(candidate):
         raise error
     return candidate
+
+
+def parse_channel(value: str) -> tuple[str, str]:
+    """Ubah @nama atau URL channel menjadi (URL baku, nama untuk file)."""
+    value = value.strip()
+    if value.startswith("@"):
+        value = f"youtube.com/{value}"
+    error = ValueError(f"Tidak dapat mengenali channel YouTube: {value}")
+    try:
+        parsed = urllib.parse.urlparse(value if "://" in value else f"https://{value}")
+        host = parsed.hostname or ""
+    except ValueError:
+        raise error from None
+    match = re.match(
+        r"/(@[^/]+|(?:channel|c|user)/[^/]+)(?:/(videos|shorts|streams))?(?:/|$)", parsed.path
+    )
+    if not match or not re.fullmatch(r"(.+\.)?youtube\.com", host):
+        raise error
+    base, tab = match.groups()
+    name = re.sub(r"[^\w.-]+", "-", urllib.parse.unquote(base.split("/")[-1])).strip("-.")
+    if not name:
+        raise error
+    url = f"https://www.youtube.com/{base}"
+    return (f"{url}/{tab}", f"{name}-{tab}") if tab else (url, name)
 
 
 def format_timestamp(seconds: float) -> str:
@@ -248,23 +293,26 @@ def cookie_args(cookies: str, workdir: Path) -> list[str]:
     return ["--cookies", str(copied)]
 
 
-def run_yt_dlp(args: list[str]) -> str:
+def run_yt_dlp(args: list[str], timeout: int = 120) -> str:
     try:
         proc = subprocess.run(
             [yt_dlp_command(), "--ignore-config", "--no-playlist", "--skip-download",
              "--ignore-no-formats-error", *args],
             capture_output=True,
             text=True,
-            timeout=120,
+            timeout=timeout,
             check=False,
         )
     except subprocess.TimeoutExpired:
-        raise RuntimeError("yt-dlp tidak selesai dalam 120 detik") from None
+        raise RuntimeError(f"yt-dlp tidak selesai dalam {timeout} detik") from None
     if proc.returncode != 0:
         errors = [line for line in proc.stderr.splitlines() if line.startswith("ERROR")]
         message = errors[-1] if errors else f"yt-dlp gagal (exit {proc.returncode})"
-        if "not a bot" in message or "429" in message:
+        # Pembatasan sesi juga diawali "Video unavailable", jadi harus diperiksa lebih dulu.
+        if any(sign in message for sign in ("not a bot", "429", "rate-limited", "try again later")):
             raise BlockedError(message)
+        if any(sign in message for sign in ("Private video", "Video unavailable", "members-only")):
+            raise NoTranscriptError(message)
         if "could not find" in message and "cookies database" in message:
             # yt-dlp memakai pesan yang sama saat macOS menolak akses ke folder browser.
             message += (
@@ -530,10 +578,27 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
         ),
         epilog="Stdout hanya berisi lokasi file hasil, atau isinya jika memakai --stdout.",
     )
-    parser.add_argument("url", help="URL atau ID video YouTube")
+    parser.add_argument("url", nargs="?", help="URL atau ID video YouTube")
+    parser.add_argument(
+        "--list",
+        metavar="FILE",
+        help="Ambil transkrip dari file berisi satu link per baris; yang sudah ada dilewati",
+    )
+    parser.add_argument(
+        "--channel",
+        metavar="URL|@NAMA",
+        help="Simpan semua link video satu channel ke file untuk dipakai dengan --list",
+    )
+    parser.add_argument(
+        "--limit", type=int, help="Dengan --list: jumlah video per sesi (default: 25)"
+    )
+    parser.add_argument(
+        "--delay", type=float, help="Dengan --list: jeda minimal antarvideo dalam detik (default: 20)"
+    )
     target = parser.add_mutually_exclusive_group()
     target.add_argument(
-        "-o", "--output", help="Path file hasil (default: output/<judul>-<id>.transkrip.md)"
+        "-o", "--output",
+        help="Path file hasil (default: output/<judul>-<id>.transkrip.md, atau output/<channel>-link.txt)",
     )
     target.add_argument(
         "--stdout", action="store_true", help="Cetak hasil ke stdout tanpa menulis file"
@@ -561,7 +626,22 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     mode.add_argument(
         "--no-ai", action="store_true", help="Ekstraksi lokal sederhana tanpa agent maupun API"
     )
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+
+    if sum(map(bool, (args.url, args.list, args.channel))) != 1:
+        parser.error("isi salah satu: URL video, --list FILE, atau --channel URL")
+    if args.channel and (args.ai or args.no_ai):
+        parser.error("--channel tidak bisa digabung dengan --ai atau --no-ai")
+    if args.list:
+        if args.output or args.stdout or args.ai or args.no_ai:
+            parser.error("--list tidak bisa digabung dengan -o, --stdout, --ai, atau --no-ai")
+        args.limit = 25 if args.limit is None else args.limit
+        args.delay = 20.0 if args.delay is None else args.delay
+        if args.limit < 1 or not 0 <= args.delay <= 86400:
+            parser.error("--limit minimal 1 dan --delay antara 0 dan 86400")
+    elif args.limit is not None or args.delay is not None:
+        parser.error("--limit dan --delay hanya untuk --list")
+    return args
 
 
 def emit(text: str, path: Path, to_stdout: bool) -> None:
@@ -573,32 +653,154 @@ def emit(text: str, path: Path, to_stdout: bool) -> None:
     print(path.resolve())
 
 
+def fetch_video(
+    video_id: str, args: argparse.Namespace
+) -> tuple[VideoMetadata, list[TranscriptSegment]]:
+    url = f"https://www.youtube.com/watch?v={video_id}"
+    sub_langs = [s.strip() for s in args.sub_langs.split(",") if s.strip()]
+    if args.cookies:
+        log(f"[1/3] Mengambil metadata dan transkrip dengan cookies ({video_id})...")
+        return fetch_with_cookies(url, video_id, sub_langs, args.cookies)
+    log(f"[1/3] Mengambil metadata video ({video_id})...")
+    meta = fetch_metadata(url, video_id)
+    log("[2/3] Mengambil transkrip teks (tanpa mengunduh video)...")
+    return meta, fetch_transcript(video_id, sub_langs)
+
+
+def log_blocked(args: argparse.Namespace) -> None:
+    log(
+        "Error: YouTube memblokir permintaan ini untuk sementara. "
+        "Jangan diulang terus-menerus; coba lagi nanti atau dari jaringan lain."
+    )
+    if not args.cookies:
+        log("Pengguna juga bisa memilih --cookies (lihat --help untuk risikonya).")
+
+
+def read_link_list(source: Path) -> list[str]:
+    """ID video dari file berisi satu link per baris; teks setelah link diabaikan."""
+    ids: dict[str, None] = {}
+    for number, line in enumerate(source.read_text(encoding="utf-8-sig").splitlines(), 1):
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        try:
+            ids[extract_video_id(line.split()[0])] = None
+        except ValueError as err:
+            log(f"Baris {number} dilewati: {err}")
+    return list(ids)
+
+
+def saved_ids(folder: Path) -> set[str]:
+    """ID yang transkripnya sudah tersimpan atau sudah diketahui tidak tersedia."""
+    done = {p.name[: -len(TRANSCRIPT_SUFFIX)][-11:] for p in folder.glob(f"*{TRANSCRIPT_SUFFIX}")}
+    skipped = folder / NO_TRANSCRIPT_FILE
+    if skipped.exists():
+        done.update(read_link_list(skipped))
+    return done
+
+
+def run_list(args: argparse.Namespace) -> int:
+    """Ambil transkrip satu per satu dengan jeda; aman dihentikan dan dilanjutkan."""
+    folder = Path("output")
+    ids = read_link_list(Path(args.list).expanduser())
+    if not ids:
+        log(f"Error: tidak ada link video yang valid di {args.list}")
+        return 1
+    done = saved_ids(folder)
+    pending = [video_id for video_id in ids if video_id not in done]
+    session = pending[: args.limit]
+    log(f"{len(ids)} video di daftar, {len(ids) - len(pending)} sudah selesai, {len(session)} diambil sekarang.")
+
+    saved = unavailable = failed = in_a_row = 0
+    code = 0
+    try:
+        for index, video_id in enumerate(session):
+            if index:
+                # Jeda acak agar permintaan tidak datang dengan irama tetap.
+                pause = random.uniform(args.delay, args.delay * 1.5)
+                log(f"Jeda {pause:.0f} detik...")
+                time.sleep(pause)
+            log(f"\nVideo {index + 1}/{len(session)}")
+            try:
+                meta, segments = fetch_video(video_id, args)
+                if not segments:
+                    raise NoTranscriptError("transkrip kosong atau tidak tersedia")
+            except Exception as err:
+                if is_error(err, BLOCKED_ERRORS):
+                    log_blocked(args)
+                    code = 1
+                    break
+                reason = next((line.strip() for line in str(err).splitlines() if line.strip()), repr(err))
+                if is_error(err, PERMANENT_ERRORS):
+                    log(f"      Tidak ada transkrip: {reason}")
+                    folder.mkdir(parents=True, exist_ok=True)
+                    with (folder / NO_TRANSCRIPT_FILE).open("a", encoding="utf-8") as file:
+                        file.write(f"https://www.youtube.com/watch?v={video_id}\n")
+                    unavailable += 1
+                    in_a_row = 0
+                    continue
+                log(f"      Gagal: {reason}")
+                failed += 1
+                in_a_row += 1
+                code = 1
+                if in_a_row == MAX_FAILURES_IN_A_ROW:
+                    log(f"Error: {in_a_row} video berturut-turut gagal, jadi sesi dihentikan.")
+                    break
+                continue
+            in_a_row = 0
+            emit(build_material(meta, segments), default_path(meta, TRANSCRIPT_SUFFIX), False)
+            saved += 1
+    except KeyboardInterrupt:
+        log("\nDihentikan.")
+        code = 130
+
+    left = len(pending) - saved - unavailable
+    log(f"\nSelesai: {saved} tersimpan, {unavailable} tanpa transkrip, {failed} gagal, sisa {left}.")
+    if left:
+        log("Jalankan perintah yang sama untuk melanjutkan.")
+    return code
+
+
+def run_channel(args: argparse.Namespace) -> int:
+    """Simpan semua link video channel, satu per baris, tanpa membuka tiap video."""
+    url, name = parse_channel(args.channel)
+    log(f"Mengambil daftar video {url} ...")
+    try:
+        with tempfile.TemporaryDirectory(prefix="yt-to-md-") as tmp:
+            auth = cookie_args(args.cookies, Path(tmp)) if args.cookies else []
+            found = run_yt_dlp([*auth, "--flat-playlist", "--print", "url", url], timeout=900)
+    except RuntimeError as err:
+        if is_error(err, BLOCKED_ERRORS):
+            log_blocked(args)
+        else:
+            log(f"Error mengambil daftar channel: {err}")
+        return 1
+    links = list(dict.fromkeys(line.strip() for line in found.splitlines() if line.strip()))
+    if not links:
+        log("Error: tidak ada video publik di channel ini.")
+        return 1
+    log(f"      {len(links)} link ditemukan.")
+    output = Path(args.output).expanduser() if args.output else Path("output") / f"{name}-link.txt"
+    emit("\n".join(links) + "\n", output, args.stdout)
+    if not args.stdout:
+        log(f'Ambil transkripnya dengan: yt-to-md --list "{output}"')
+    return 0
+
+
 def run(args: argparse.Namespace) -> int:
+    if args.channel:
+        return run_channel(args)
+    if args.list:
+        return run_list(args)
     if args.ai and not (os.getenv("GEMINI_API_KEY", "").strip() or os.getenv("OPENAI_API_KEY", "").strip()):
         log("Error: --ai butuh GEMINI_API_KEY atau OPENAI_API_KEY. Tanpa --ai tidak perlu API key.")
         return 1
 
     video_id = extract_video_id(args.url)
-    canonical_url = f"https://www.youtube.com/watch?v={video_id}"
-    sub_langs = [s.strip() for s in args.sub_langs.split(",") if s.strip()]
     try:
-        if args.cookies:
-            log(f"[1/3] Mengambil metadata dan transkrip dengan cookies ({video_id})...")
-            meta, segments = fetch_with_cookies(canonical_url, video_id, sub_langs, args.cookies)
-        else:
-            log(f"[1/3] Mengambil metadata video ({video_id})...")
-            meta = fetch_metadata(canonical_url, video_id)
-            log("[2/3] Mengambil transkrip teks (tanpa mengunduh video)...")
-            segments = fetch_transcript(video_id, sub_langs)
+        meta, segments = fetch_video(video_id, args)
     except Exception as err:
-        # IpBlocked adalah turunan RequestBlocked di youtube-transcript-api.
-        if any(cls.__name__ in {"RequestBlocked", "BlockedError"} for cls in type(err).__mro__):
-            log(
-                "Error: YouTube memblokir permintaan ini untuk sementara. "
-                "Jangan diulang terus-menerus; coba lagi nanti atau dari jaringan lain."
-            )
-            if not args.cookies:
-                log("Pengguna juga bisa memilih --cookies (lihat --help untuk risikonya).")
+        if is_error(err, BLOCKED_ERRORS):
+            log_blocked(args)
         else:
             log(f"Error mengambil transkrip: {err}")
         return 1
@@ -610,7 +812,7 @@ def run(args: argparse.Namespace) -> int:
 
     output = Path(args.output) if args.output else None
     notes_path = default_path(meta, ".md")
-    material_path = default_path(meta, ".transkrip.md")
+    material_path = default_path(meta, TRANSCRIPT_SUFFIX)
     material = build_material(meta, segments)
 
     if not (args.ai or args.no_ai):

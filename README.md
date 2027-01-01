@@ -34,11 +34,35 @@ yt-to-md "https://www.youtube.com/watch?v=VIDEO_ID"
 
 Hasilnya `output/<judul>-<id>.transkrip.md`, hanya berisi judul dan transkrip lengkap dalam paragraf yang rapi, dengan judul bagian jika video punya chapter. Agent membaca file itu lalu menulis catatan ke `output/<judul>-<id>.md`.
 
+### Satu Channel
+
+1. Simpan semua link videonya (video biasa, live, dan Shorts) ke `output/<channel>-link.txt`:
+
+   ```bash
+   yt-to-md --channel "https://www.youtube.com/@NAMACHANNEL"
+   ```
+
+   Tambahkan `/videos`, `/shorts`, atau `/streams` di akhir link untuk satu jenis saja. Menjalankannya lagi memperbarui daftar.
+
+2. Ambil transkripnya sedikit demi sedikit:
+
+   ```bash
+   yt-to-md --list output/NAMACHANNEL-link.txt
+   ```
+
+   Setiap sesi mengambil 25 video dengan jeda acak 20–30 detik. Jalankan perintah yang sama untuk melanjutkan; video yang transkripnya sudah ada di folder `output` dilewati. Sesi berhenti sendiri jika YouTube memblokir atau 3 video berturut-turut gagal.
+
+   Atur dengan `--limit 10` (jumlah video) dan `--delay 60` (jeda minimal dalam detik). Belum ada batas resmi yang aman dari YouTube, jadi naikkan pelan-pelan.
+
+`--list` menerima file teks apa pun yang berisi satu link per baris. Video tanpa transkrip dicatat di `output/tanpa-transkrip.txt` dan tidak dicoba lagi; hapus barisnya untuk mencoba ulang.
+
 ### Opsi
 - `-o catatan.md`: lokasi file hasil.
 - `--stdout`: cetak hasil ke stdout tanpa menulis file.
 - `--lang en`: bahasa catatan (default: `id`).
 - `--sub-langs id,en`: prioritas bahasa subtitle. Jika tidak ada, dipakai bahasa yang tersedia.
+- `--channel URL`: simpan semua link video satu channel.
+- `--list FILE`: ambil transkrip dari daftar link, dengan `--limit` dan `--delay`.
 - `--cookies chrome`: pakai sesi YouTube Anda jika IP diblokir (lihat di bawah).
 
 Stdout hanya berisi lokasi file atau isi hasil. Progres, petunjuk untuk agent, dan error masuk ke stderr. Exit code: `0` sukses, `1` gagal, `2` argumen salah.
