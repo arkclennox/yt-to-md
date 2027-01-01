@@ -39,8 +39,21 @@ Hasilnya `output/<judul>-<id>.transkrip.md`, berisi metadata, chapter, format ca
 - `--stdout`: cetak hasil ke stdout tanpa menulis file.
 - `--lang en`: bahasa catatan (default: `id`).
 - `--sub-langs id,en`: prioritas bahasa subtitle. Jika tidak ada, dipakai bahasa yang tersedia.
+- `--cookies chrome`: pakai sesi YouTube Anda jika IP diblokir (lihat di bawah).
 
 Stdout hanya berisi lokasi file atau isi hasil. Progres dan error masuk ke stderr. Exit code: `0` sukses, `1` gagal, `2` argumen salah.
+
+### Jika YouTube memblokir IP
+
+Coba lagi nanti atau dari jaringan lain. Jika tetap diblokir, Anda bisa memakai sesi YouTube sendiri:
+
+```bash
+yt-to-md "URL" --cookies chrome
+```
+
+Nilainya nama browser (`chrome`, `safari`, `firefox`, `edge`, `brave`, dan lainnya) atau file `cookies.txt` format Netscape. Cookies dibaca `yt-dlp` di komputer Anda dan hanya dipakai jika opsi ini ditulis.
+
+**Risiko:** YouTube bisa membatasi akun yang dipakai, jadi sebaiknya gunakan akun cadangan. File `cookies.txt` setara dengan akses login; jangan dibagikan atau di-commit.
 
 ## Tanpa Agent
 

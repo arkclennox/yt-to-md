@@ -11,8 +11,10 @@ import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import urllib.parse
 import urllib.request
 from collections import Counter
@@ -22,6 +24,13 @@ from typing import Any
 
 
 VIDEO_ID_RE = re.compile(r"[A-Za-z0-9_-]{11}")
+COOKIE_BROWSERS = {
+    "brave", "chrome", "chromium", "edge", "firefox", "opera", "safari", "vivaldi", "whale",
+}
+
+
+class BlockedError(RuntimeError):
+    """YouTube menolak permintaan dari IP atau akun ini."""
 
 
 @dataclass
@@ -86,27 +95,33 @@ def default_path(meta: VideoMetadata, suffix: str) -> Path:
     return Path("output") / f"{slugify(meta.title)}-{meta.video_id}{suffix}"
 
 
+def yt_dlp_command() -> str:
+    local = Path(sys.executable).with_name("yt-dlp")
+    return str(local) if local.exists() else "yt-dlp"
+
+
+def apply_metadata(meta: VideoMetadata, data: dict[str, Any]) -> None:
+    meta.title = data.get("title") or meta.title
+    meta.channel = data.get("channel") or data.get("uploader") or ""
+    meta.duration = int(data.get("duration") or 0)
+    meta.chapters = data.get("chapters") or []
+
+
 def fetch_metadata(url: str, video_id: str) -> VideoMetadata:
     """Ambil judul, channel, durasi, dan chapters tanpa mengunduh video."""
     meta = VideoMetadata(video_id=video_id, url=url)
 
     # Coba yt-dlp --dump-json --skip-download (hanya ambil metadata JSON, tidak download video)
-    yt_dlp_bin = Path(sys.executable).with_name("yt-dlp")
-    cmd_bin = str(yt_dlp_bin) if yt_dlp_bin.exists() else "yt-dlp"
     try:
         proc = subprocess.run(
-            [cmd_bin, "--dump-json", "--skip-download", "--no-warnings", url],
+            [yt_dlp_command(), "--dump-json", "--skip-download", "--no-warnings", url],
             capture_output=True,
             text=True,
             timeout=25,
             check=False,
         )
         if proc.returncode == 0 and proc.stdout.strip():
-            data = json.loads(proc.stdout.splitlines()[0])
-            meta.title = data.get("title") or meta.title
-            meta.channel = data.get("channel") or data.get("uploader") or ""
-            meta.duration = int(data.get("duration") or 0)
-            meta.chapters = data.get("chapters") or []
+            apply_metadata(meta, json.loads(proc.stdout.splitlines()[0]))
             return meta
     except Exception:
         pass
@@ -165,11 +180,106 @@ def fetch_transcript(video_id: str, languages: list[str]) -> list[TranscriptSegm
             start = float(getattr(item, "start", 0.0))
             duration = float(getattr(item, "duration", 0.0))
 
-        text = re.sub(r"\s+", " ", text).strip()
-        if text and not re.fullmatch(r"\[.*?\]", text):
-            segments.append(TranscriptSegment(start=start, duration=duration, text=text))
+        add_segment(segments, start, duration, text)
 
     return segments
+
+
+def add_segment(segments: list[TranscriptSegment], start: float, duration: float, text: str) -> None:
+    """Rapikan spasi dan lewati penanda suara seperti [Music]."""
+    text = re.sub(r"\s+", " ", text).strip()
+    if text and not re.fullmatch(r"\[.*?\]", text):
+        segments.append(TranscriptSegment(start=start, duration=duration, text=text))
+
+
+def parse_json3(data: dict[str, Any]) -> list[TranscriptSegment]:
+    segments: list[TranscriptSegment] = []
+    for event in data.get("events") or []:
+        text = "".join(seg.get("utf8", "") for seg in event.get("segs") or [])
+        add_segment(segments, event.get("tStartMs", 0) / 1000, event.get("dDurationMs", 0) / 1000, text)
+    return segments
+
+
+def pick_subtitle(info: dict[str, Any], languages: list[str]) -> tuple[str, bool] | None:
+    """Pilih (kode bahasa, otomatis?); terjemahan mesin YouTube tidak dihitung."""
+    manual = [lang for lang in info.get("subtitles") or {} if lang != "live_chat"]
+    auto = [
+        lang
+        for lang, formats in (info.get("automatic_captions") or {}).items()
+        if not any("tlang=" in fmt.get("url", "") for fmt in formats)
+    ]
+    for lang in languages:
+        if lang in manual:
+            return lang, False
+        if lang in auto:
+            return lang, True
+    if manual:
+        return manual[0], False
+    return (auto[0], True) if auto else None
+
+
+def cookie_args(cookies: str, workdir: Path) -> list[str]:
+    if cookies.lower() in COOKIE_BROWSERS:
+        return ["--cookies-from-browser", cookies.lower()]
+    source = Path(cookies).expanduser()
+    if not source.is_file():
+        raise ValueError(
+            f"--cookies harus berupa file cookies.txt atau nama browser "
+            f"({', '.join(sorted(COOKIE_BROWSERS))}): {cookies}"
+        )
+    # yt-dlp menulis ulang file cookies; pakai salinan agar file pengguna tidak berubah.
+    return ["--cookies", str(shutil.copyfile(source, workdir / "cookies.txt"))]
+
+
+def run_yt_dlp(args: list[str]) -> str:
+    try:
+        proc = subprocess.run(
+            [yt_dlp_command(), "--ignore-config", "--no-playlist", "--skip-download",
+             "--ignore-no-formats-error", *args],
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        raise RuntimeError("yt-dlp tidak selesai dalam 120 detik") from None
+    if proc.returncode != 0:
+        errors = [line for line in proc.stderr.splitlines() if line.startswith("ERROR")]
+        message = errors[-1] if errors else f"yt-dlp gagal (exit {proc.returncode})"
+        if "not a bot" in message or "429" in message:
+            raise BlockedError(message)
+        raise RuntimeError(message)
+    return proc.stdout
+
+
+def fetch_with_cookies(
+    url: str, video_id: str, languages: list[str], cookies: str
+) -> tuple[VideoMetadata, list[TranscriptSegment]]:
+    """Ambil metadata dan subtitle lewat yt-dlp dengan sesi YouTube pengguna."""
+    # Info dari yt-dlp dapat memuat cookies, jadi hanya disimpan di folder sementara.
+    with tempfile.TemporaryDirectory(prefix="yt-to-md-") as tmp:
+        workdir = Path(tmp)
+        auth = cookie_args(cookies, workdir)
+        info_path = workdir / "info.json"
+        info_path.write_text(run_yt_dlp([*auth, "--dump-single-json", url]), encoding="utf-8")
+        info = json.loads(info_path.read_text(encoding="utf-8"))
+        meta = VideoMetadata(video_id=video_id, url=url)
+        apply_metadata(meta, info)
+
+        choice = pick_subtitle(info, languages)
+        if choice is None:
+            return meta, []
+        lang, is_auto = choice
+        run_yt_dlp([
+            *auth, "--load-info-json", str(info_path),
+            "--write-auto-subs" if is_auto else "--write-subs",
+            "--sub-langs", re.escape(lang), "--sub-format", "json3",
+            "-o", str(workdir / "sub.%(ext)s"),
+        ])
+        files = list(workdir.glob("sub*.json3"))
+        if not files:
+            raise RuntimeError("yt-dlp tidak menghasilkan file subtitle")
+        return meta, parse_json3(json.loads(files[0].read_text(encoding="utf-8")))
 
 
 def build_timestamped_transcript(segments: list[TranscriptSegment]) -> str:
@@ -425,6 +535,14 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
         default="id,en",
         help="Urutan prioritas bahasa subtitle dipisah koma (default: id,en)",
     )
+    parser.add_argument(
+        "--cookies",
+        metavar="FILE|BROWSER",
+        help=(
+            "Pakai sesi YouTube Anda jika IP diblokir: file cookies.txt atau nama browser, "
+            "misalnya chrome. Akun tersebut berisiko ikut dibatasi YouTube"
+        ),
+    )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument(
         "--ai",
@@ -453,24 +571,29 @@ def run(args: argparse.Namespace) -> int:
 
     video_id = extract_video_id(args.url)
     canonical_url = f"https://www.youtube.com/watch?v={video_id}"
-    log(f"[1/3] Mengambil metadata video ({video_id})...")
-    meta = fetch_metadata(canonical_url, video_id)
-    log(f"      Judul: {meta.title}")
-
-    log("[2/3] Mengambil transkrip teks (tanpa mengunduh video)...")
     sub_langs = [s.strip() for s in args.sub_langs.split(",") if s.strip()]
     try:
-        segments = fetch_transcript(video_id, sub_langs)
+        if args.cookies:
+            log(f"[1/3] Mengambil metadata dan transkrip dengan cookies ({video_id})...")
+            meta, segments = fetch_with_cookies(canonical_url, video_id, sub_langs, args.cookies)
+        else:
+            log(f"[1/3] Mengambil metadata video ({video_id})...")
+            meta = fetch_metadata(canonical_url, video_id)
+            log("[2/3] Mengambil transkrip teks (tanpa mengunduh video)...")
+            segments = fetch_transcript(video_id, sub_langs)
     except Exception as err:
         # IpBlocked adalah turunan RequestBlocked di youtube-transcript-api.
-        if any(cls.__name__ == "RequestBlocked" for cls in type(err).__mro__):
+        if any(cls.__name__ in {"RequestBlocked", "BlockedError"} for cls in type(err).__mro__):
             log(
-                "Error: YouTube memblokir permintaan dari IP ini untuk sementara. "
+                "Error: YouTube memblokir permintaan ini untuk sementara. "
                 "Jangan diulang terus-menerus; coba lagi nanti atau dari jaringan lain."
             )
+            if not args.cookies:
+                log("Pengguna juga bisa memilih --cookies (lihat --help untuk risikonya).")
         else:
             log(f"Error mengambil transkrip: {err}")
         return 1
+    log(f"      Judul: {meta.title}")
     if not segments:
         log("Error: Transkrip kosong atau tidak tersedia untuk video ini.")
         return 1

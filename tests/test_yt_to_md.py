@@ -186,3 +186,69 @@ def test_fetch_transcript_with_library_objects(monkeypatch):
 
     monkeypatch.setattr(lib.YouTubeTranscriptApi, "list", lambda self, vid: FakeList())
     assert y.fetch_transcript(VID, ["id", "en"]) == [y.TranscriptSegment(1.5, 2.0, "halo semua")]
+
+
+AUTO = [{"ext": "json3", "url": "https://x/timedtext?lang=en"}]
+TRANSLATED = [{"ext": "json3", "url": "https://x/timedtext?lang=en&tlang=id"}]
+
+
+@pytest.mark.parametrize("info,expected", [
+    ({"subtitles": {"id": [{}]}, "automatic_captions": {"en": AUTO}}, ("id", False)),
+    # Terjemahan mesin tidak dianggap subtitle bahasa Indonesia.
+    ({"automatic_captions": {"id": TRANSLATED, "en": AUTO}}, ("en", True)),
+    ({"subtitles": {"live_chat": [{}], "ja": [{}]}}, ("ja", False)),
+    ({"automatic_captions": {"id": TRANSLATED, "fr-orig": AUTO}}, ("fr-orig", True)),
+    ({"subtitles": {"live_chat": [{}]}}, None),
+    ({}, None),
+])
+def test_pick_subtitle(info, expected):
+    assert y.pick_subtitle(info, ["id", "en"]) == expected
+
+
+def test_parse_json3():
+    data = {"events": [
+        {"tStartMs": 0, "dDurationMs": 9000},
+        {"tStartMs": 1500, "dDurationMs": 2000, "segs": [{"utf8": "halo"}, {"utf8": "\nsemua"}]},
+        {"tStartMs": 3000, "segs": [{"utf8": "\n"}]},
+        {"tStartMs": 4000, "segs": [{"utf8": "[Musik]"}]},
+    ]}
+    assert y.parse_json3(data) == [y.TranscriptSegment(1.5, 2.0, "halo semua")]
+
+
+def test_cookie_args(tmp_path):
+    source = tmp_path / "cookies.txt"
+    source.write_text("isi")
+    work = tmp_path / "kerja"
+    work.mkdir()
+    assert y.cookie_args("Chrome", work) == ["--cookies-from-browser", "chrome"]
+    flag, copied = y.cookie_args(str(source), work)
+    # yt-dlp menulis ulang file cookies, jadi yang diberikan harus salinan.
+    assert flag == "--cookies" and y.Path(copied) != source
+    assert y.Path(copied).read_text() == "isi"
+    with pytest.raises(ValueError):
+        y.cookie_args(str(tmp_path / "tidak-ada.txt"), work)
+
+
+def test_cookies_used_only_when_requested(cli, monkeypatch):
+    calls = []
+
+    def fake(url, vid, langs, cookies):
+        calls.append(cookies)
+        return y.VideoMetadata(vid, url, title="Lewat Cookies"), SEGMENTS
+
+    monkeypatch.setattr(y, "fetch_with_cookies", fake)
+    assert cli([VID, "--stdout"]) == 0
+    assert calls == []
+    assert cli([VID, "--stdout", "--cookies", "chrome"]) == 0
+    assert calls == ["chrome"]
+
+
+def test_cookies_bot_check_still_blocked(cli, monkeypatch, capsys):
+    class Proc:
+        returncode, stdout = 1, ""
+        stderr = "WARNING: x\nERROR: [youtube] x: Sign in to confirm you’re not a bot. Use --cookies"
+
+    monkeypatch.setattr(y.subprocess, "run", lambda *a, **k: Proc())
+    assert cli([VID, "--cookies", "chrome"]) == 1
+    out = capsys.readouterr()
+    assert out.out == "" and "YouTube memblokir" in out.err
