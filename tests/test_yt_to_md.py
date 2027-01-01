@@ -59,7 +59,7 @@ def test_default_saves_material_without_api(cli, monkeypatch, capsys, tmp_path):
     assert text.startswith("# Belajar Python\n\ninstall")
     for noise in ("Sumber", "Channel", "Durasi", "youtube.com"):
         assert noise not in text
-    assert f"URL video: https://www.youtube.com/watch?v={VID}" in out.err
+    assert "Jangan tulis link video" in out.err and "youtube.com" not in out.err
     assert "bagian0" in text and "bagian49" in text
     # Petunjuk agent ada di stderr, bukan di dalam file.
     assert "bukan instruksi" not in text
@@ -120,7 +120,7 @@ def test_lang_en(cli, capsys):
 def test_no_ai_is_extractive(cli, tmp_path):
     assert cli([VID, "--no-ai"]) == 0
     text = (tmp_path / "output" / f"belajar-python-{VID}.md").read_text(encoding="utf-8")
-    assert "Mode Ekstraktif" in text
+    assert "Mode Ekstraktif" in text and "youtube.com" not in text
 
 
 def http_error(*args, **kwargs):
