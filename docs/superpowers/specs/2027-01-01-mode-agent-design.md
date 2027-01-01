@@ -5,6 +5,7 @@
 ## Perilaku
 - Default: simpan `output/<judul>-<id>.transkrip.md` berisi metadata, chapter, format catatan, dan transkrip lengkap ber-timestamp (tidak dipotong).
 - Stdout hanya berisi lokasi file; dengan `--stdout` berisi seluruh bahan dan tidak menulis file. Progres dan error ke stderr. Exit code: 0 sukses, 1 gagal, 2 argumen salah.
+- Format catatan: isi video lengkap yang dirapikan per topik dalam paragraf pendek; bukan ringkasan, tanpa tabel, timestamp, atau komentar tambahan.
 - `--ai`: rangkum lewat Gemini/OpenAI. API tidak pernah dipanggil tanpa flag ini. Jika satu penyedia gagal, coba yang lain; jika semua gagal, simpan bahan dan keluar dengan kode 1.
 - `--no-ai`: mode ekstraktif lokal lama.
 - `--cookies FILE|BROWSER`: opsional, memakai sesi YouTube pengguna lewat yt-dlp saat IP diblokir. Tidak pernah aktif otomatis.

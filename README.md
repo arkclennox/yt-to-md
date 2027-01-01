@@ -2,7 +2,7 @@
 
 CLI ringan agar agent AI (Claude Code, Codex, Gemini CLI, dan lainnya) bisa membuat catatan Markdown dari video tutorial YouTube, **tanpa mengunduh video dan tanpa API key**.
 
-Tool mengambil bahannya, agent yang merangkum.
+Tool mengambil bahannya, agent yang menulis. Hasil bawaannya isi video lengkap yang dirapikan per topik, bukan ringkasan. Minta ke agent jika ingin ringkasan atau format lain.
 
 ## Instalasi
 
@@ -71,7 +71,7 @@ File `cookies.txt` format Netscape juga diterima. Jangan menempelkan cookies ke 
 ## Tanpa Agent
 
 - `--no-ai`: ekstraksi lokal sederhana berdasarkan frekuensi kata.
-- `--ai`: rangkum lewat API. Butuh `GEMINI_API_KEY` atau `OPENAI_API_KEY`; API tidak pernah dipanggil tanpa flag ini.
+- `--ai`: tulis catatan lewat API. Butuh `GEMINI_API_KEY` atau `OPENAI_API_KEY`; API tidak pernah dipanggil tanpa flag ini.
 
 ## Batasan
 

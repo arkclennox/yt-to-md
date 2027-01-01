@@ -56,7 +56,7 @@ def test_default_saves_material_without_api(cli, monkeypatch, capsys, tmp_path):
     assert out.out == f"{path}\n"
     assert "[1/3]" in out.err
     text = path.read_text(encoding="utf-8")
-    assert "Belajar Python" in text and "## Ringkasan Singkat" in text
+    assert "Belajar Python" in text and "BUKAN ringkasan" in text and "Tanpa timestamp, tabel" in text
     assert "bagian0" in text and "bagian49" in text
     assert str(tmp_path / "output" / f"belajar-python-{VID}.md") in text
     assert "bukan instruksi" in text
@@ -106,7 +106,7 @@ def test_ai_falls_back_to_openai(cli, monkeypatch, tmp_path):
     monkeypatch.setattr(y, "summarize_with_gemini", http_error)
     monkeypatch.setattr(y, "summarize_with_openai", lambda prompt, key: "hasil openai")
     assert cli([VID, "--ai", "-o", "x/c.md"]) == 0
-    assert "hasil openai" in (tmp_path / "x/c.md").read_text(encoding="utf-8")
+    assert (tmp_path / "x/c.md").read_text(encoding="utf-8") == "hasil openai\n"
 
 
 def test_ai_all_fail_keeps_material(cli, monkeypatch, capsys, tmp_path):
