@@ -14,8 +14,8 @@ Tool ini mengambil transkrip. Kamu yang menulis catatannya; jangan meminta API k
    ```
 
    Tambahkan `--lang en` jika pengguna ingin catatan berbahasa Inggris.
-2. Stdout berisi satu baris: lokasi file bahan (`.transkrip.md`). Baca file itu sampai habis, bertahap jika panjang.
-3. Ikuti bagian "Tugas untuk agent" di file itu, lalu simpan catatan ke lokasi yang disebut di sana.
+2. Stdout berisi satu baris: lokasi file transkrip (`.transkrip.md`). Baca file itu sampai habis, bertahap jika panjang.
+3. Ikuti "Petunjuk untuk agent" yang dicetak di stderr (jangan dibuang), lalu simpan catatan ke lokasi yang disebut di sana.
 4. Beri tahu pengguna lokasi catatan dan istilah transkrip yang meragukan, jika ada.
 
 Format bawaannya isi video lengkap yang dirapikan, bukan ringkasan. Jika pengguna meminta ringkasan atau format lain, ikuti permintaan itu.

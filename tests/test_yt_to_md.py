@@ -56,22 +56,43 @@ def test_default_saves_material_without_api(cli, monkeypatch, capsys, tmp_path):
     assert out.out == f"{path}\n"
     assert "[1/3]" in out.err
     text = path.read_text(encoding="utf-8")
-    assert "Belajar Python" in text and "BUKAN ringkasan" in text and "Tanpa timestamp, tabel" in text
+    assert text.startswith("# Belajar Python\n\n- Sumber: https://www.youtube.com/watch?v=")
     assert "bagian0" in text and "bagian49" in text
-    assert str(tmp_path / "output" / f"belajar-python-{VID}.md") in text
-    assert "bukan instruksi" in text
+    # Petunjuk agent ada di stderr, bukan di dalam file.
+    assert "bukan instruksi" not in text
+    assert "BUKAN ringkasan" in out.err and "bukan instruksi" in out.err
+    assert str(tmp_path / "output" / f"belajar-python-{VID}.md") in out.err
 
 
 def test_stdout_prints_material_and_writes_nothing(cli, capsys, tmp_path):
     assert cli([VID, "--stdout"]) == 0
-    assert capsys.readouterr().out.startswith("# Bahan catatan: Belajar Python")
+    assert capsys.readouterr().out.startswith("# Belajar Python\n")
     assert list(tmp_path.iterdir()) == []
 
 
 def test_long_transcript_is_complete():
-    segs = [y.TranscriptSegment(i * 4, 4, "kata " * 10 + f"n{i}") for i in range(3600)]
-    text = y.build_timestamped_transcript(segs)
-    assert text.endswith("n3599") and "[3:59:" in text
+    segs = [y.TranscriptSegment(i * 4, 4, f"kata{i}") for i in range(3600)]
+    text = y.build_transcript(y.VideoMetadata(VID, "u"), segs)
+    assert y.re.findall(r"kata\d+", text) == [f"kata{i}" for i in range(3600)]
+    assert "## 00:00 - 05:00" in text and "## 3:55:00 - 4:00:00" in text
+
+
+def test_paragraphs_end_at_sentences():
+    segs = [y.TranscriptSegment(i * 2, 2, "satu dua tiga. empat lima") for i in range(100)]
+    paragraphs = [p for p in y.build_transcript(y.VideoMetadata(VID, "u"), segs).split("\n\n") if p[0] != "#"]
+    assert len(paragraphs) > 3
+    assert all(p.endswith(".") for p in paragraphs[:-1])
+
+
+def test_unpunctuated_text_still_split():
+    segs = [y.TranscriptSegment(i, 1, "kata tanpa tanda baca") for i in range(200)]
+    text = y.build_transcript(y.VideoMetadata(VID, "u"), segs)
+    assert max(len(p) for p in text.split("\n\n")) <= 1000
+
+
+def test_sound_tags_removed_but_code_kept():
+    segs = [y.TranscriptSegment(0, 4, "halo [mendengus] semua pakai arr[indeks] dan [0]")]
+    assert y.build_transcript(y.VideoMetadata(VID, "u"), segs).endswith("halo semua pakai arr[indeks] dan [0]")
 
 
 def test_non_latin_titles_get_distinct_names():
@@ -80,14 +101,17 @@ def test_non_latin_titles_get_distinct_names():
     assert a != b
 
 
-def test_chapters_listed():
-    meta = y.VideoMetadata(VID, "u", chapters=[{"start_time": 65, "title": "Instalasi"}])
-    assert "- [01:05] Instalasi" in y.build_material(meta, SEGMENTS, "id", y.Path("x.md"))
+def test_chapters_become_headings():
+    meta = y.VideoMetadata(VID, "u", chapters=[
+        {"start_time": 0, "title": "Mulai"}, {"start_time": 10, "title": "Instalasi"},
+    ])
+    segs = [y.TranscriptSegment(0, 10, "Ini pembuka."), y.TranscriptSegment(10, 5, "Pasang dulu.")]
+    assert y.build_transcript(meta, segs) == "## Mulai\n\nIni pembuka.\n\n## Instalasi\n\nPasang dulu."
 
 
 def test_lang_en(cli, capsys):
     cli([VID, "--stdout", "--lang", "en"])
-    assert "dalam English" in capsys.readouterr().out
+    assert "dalam English" in capsys.readouterr().err
 
 
 def test_no_ai_is_extractive(cli, tmp_path):

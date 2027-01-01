@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
 import subprocess
@@ -23,6 +24,10 @@ from typing import Any
 
 
 VIDEO_ID_RE = re.compile(r"[A-Za-z0-9_-]{11}")
+SECTION_SECONDS = 300
+SENTENCE_ENDS = (".", "?", "!", "。", "？", "！")
+# Penanda suara seperti [Music]; kode seperti arr[i] atau [0] tidak ikut terhapus.
+SOUND_TAG_RE = re.compile(r"(?<!\S)\[[^\W\d_][^\W\d_ ]{2,}(?: [^\W\d_]+)*\](?!\S)")
 COOKIE_BROWSERS = {
     "brave", "chrome", "chromium", "edge", "firefox", "opera", "safari", "vivaldi", "whale",
 }
@@ -302,30 +307,64 @@ def fetch_with_cookies(
         return meta, parse_json3(json.loads(files[0].read_text(encoding="utf-8")))
 
 
-def build_timestamped_transcript(segments: list[TranscriptSegment]) -> str:
-    """Gabungkan segmen menjadi blok teks ber-timestamp sekitar 30 detik."""
-    lines: list[str] = []
-    bucket_start = 0.0
-    bucket_words: list[str] = []
+def build_sections(meta: VideoMetadata, end: float) -> list[tuple[float, str]]:
+    """Judul bagian dari chapter video, atau per 5 menit jika tidak ada chapter."""
+    if meta.chapters:
+        return [
+            (float(ch.get("start_time") or 0), " ".join(str(ch.get("title") or "Bagian").split()))
+            for ch in meta.chapters
+        ]
+    return [
+        (float(start), f"{format_timestamp(start)} - {format_timestamp(min(start + SECTION_SECONDS, end))}")
+        for start in range(0, max(1, math.ceil(end)), SECTION_SECONDS)
+    ]
 
+
+def build_transcript(meta: VideoMetadata, segments: list[TranscriptSegment]) -> str:
+    """Susun transkrip utuh menjadi bagian dan paragraf yang berakhir di ujung kalimat."""
+    words: list[tuple[float, str]] = []
     for seg in segments:
-        if not bucket_words:
-            bucket_start = seg.start
-        bucket_words.append(seg.text)
-        if seg.start - bucket_start >= 30.0:
-            lines.append(f"[{format_timestamp(bucket_start)}] {' '.join(bucket_words)}")
-            bucket_words = []
+        parts = SOUND_TAG_RE.sub(" ", seg.text).split()
+        words += [(seg.start + seg.duration * i / len(parts), word) for i, word in enumerate(parts)]
 
-    if bucket_words:
-        lines.append(f"[{format_timestamp(bucket_start)}] {' '.join(bucket_words)}")
+    end = max([meta.duration, *(seg.start + seg.duration for seg in segments)])
+    sections = build_sections(meta, end)
+    blocks: list[str] = []
+    paragraph: list[str] = []
+    length = 0  # panjang paragraf berjalan
+    overdue = 0  # karakter sejak bagian baru seharusnya dimulai
+    current = -1
 
-    return "\n".join(lines)
+    def flush() -> None:
+        nonlocal length
+        if paragraph:
+            blocks.append(" ".join(paragraph))
+            paragraph.clear()
+            length = 0
+
+    for start, word in words:
+        sentence_end = not paragraph or paragraph[-1].endswith(SENTENCE_ENDS)
+        target = current
+        while target + 1 < len(sections) and start >= sections[target + 1][0]:
+            target += 1
+        if target != current and (sentence_end or overdue > 200):
+            flush()
+            blocks.append(f"## {sections[target][1]}")
+            current, overdue = target, 0
+        elif target != current:
+            overdue += len(word) + 1
+        if (sentence_end and length >= 400) or length + len(word) > 900:
+            flush()
+        paragraph.append(word)
+        length += len(word) + 1
+    flush()
+    return "\n\n".join(blocks)
 
 
 def note_instructions(out_lang: str) -> str:
     """Aturan dan format catatan, dipakai agent maupun mode --ai."""
     lang_label = "Bahasa Indonesia" if out_lang.lower().startswith("id") else "English"
-    return f"""Tulis ulang isi video di bawah menjadi artikel Markdown yang bersih dan enak dibaca, dalam {lang_label}.
+    return f"""Tulis ulang isi transkrip video menjadi artikel Markdown yang bersih dan enak dibaca, dalam {lang_label}.
 
 Isi:
 - Ini BUKAN ringkasan. Pertahankan semua penjelasan, langkah, contoh, angka, dan alasan, sesuai urutan video.
@@ -344,44 +383,21 @@ Format:
 
 
 def build_header(meta: VideoMetadata) -> str:
-    duration = format_timestamp(meta.duration) if meta.duration else "-"
-    return (
-        f"- **Sumber:** https://www.youtube.com/watch?v={meta.video_id}\n"
-        f"- **Channel:** {meta.channel or '-'}\n"
-        f"- **Durasi:** {duration}\n"
-    )
+    lines = [f"- Sumber: https://www.youtube.com/watch?v={meta.video_id}"]
+    if meta.channel:
+        lines.append(f"- Channel: {meta.channel}")
+    if meta.duration:
+        lines.append(f"- Durasi: {format_timestamp(meta.duration)}")
+    return f"# {meta.title}\n\n" + "\n".join(lines) + "\n"
 
 
-def build_source(meta: VideoMetadata, segments: list[TranscriptSegment]) -> str:
-    chapters = ""
-    if meta.chapters:
-        chapters = "# Chapter\n\n" + "\n".join(
-            f"- [{format_timestamp(ch.get('start_time', 0))}] {ch.get('title', '')}"
-            for ch in meta.chapters
-        ) + "\n\n"
-    return f"{chapters}# Transkrip\n\n{build_timestamped_transcript(segments)}\n"
-
-
-def build_material(
-    meta: VideoMetadata, segments: list[TranscriptSegment], out_lang: str, notes_path: Path
-) -> str:
-    """Bahan lengkap untuk agent AI: tugas, metadata, chapter, dan transkrip utuh."""
-    return (
-        f"# Bahan catatan: {meta.title}\n\n{build_header(meta)}\n"
-        f"# Tugas untuk agent\n\n"
-        f"Baca file ini sampai habis, lalu simpan catatan ke `{notes_path}` kecuali pengguna "
-        f"meminta lokasi lain atau format lain.\n\n"
-        f"{note_instructions(out_lang)}\n\n"
-        f"{build_source(meta, segments)}"
-    )
+def build_material(meta: VideoMetadata, segments: list[TranscriptSegment]) -> str:
+    """Transkrip lengkap yang rapi; petunjuk untuk agent dicetak terpisah ke stderr."""
+    return f"{build_header(meta)}\n{build_transcript(meta, segments)}\n"
 
 
 def build_tutorial_prompt(meta: VideoMetadata, segments: list[TranscriptSegment], out_lang: str) -> str:
-    return (
-        f"{note_instructions(out_lang)}\n\nJudul Video: {meta.title}\n"
-        f"URL: https://www.youtube.com/watch?v={meta.video_id}\n"
-        f"Channel: {meta.channel or '-'}\n\n{build_source(meta, segments)}"
-    )
+    return f"{note_instructions(out_lang)}\n\nVideo:\n\n{build_material(meta, segments)}"
 
 
 def summarize_with_gemini(prompt: str, api_key: str, model: str = "gemini-2.5-flash") -> str:
@@ -617,11 +633,16 @@ def run(args: argparse.Namespace) -> int:
     output = Path(args.output) if args.output else None
     notes_path = default_path(meta, ".md")
     material_path = default_path(meta, ".transkrip.md")
-    material = build_material(meta, segments, args.lang, notes_path.resolve())
+    material = build_material(meta, segments)
 
     if not (args.ai or args.no_ai):
-        log("[3/3] Menyiapkan bahan untuk agent...")
+        log("[3/3] Menyusun transkrip...")
         emit(material, output or material_path, args.stdout)
+        log(
+            f"\nPetunjuk untuk agent: baca transkrip sampai habis, lalu simpan catatan ke "
+            f"{notes_path.resolve()} kecuali pengguna meminta lokasi atau format lain.\n\n"
+            f"{note_instructions(args.lang)}"
+        )
         return 0
 
     log("[3/3] Menulis catatan...")
@@ -635,7 +656,7 @@ def run(args: argparse.Namespace) -> int:
             emit(material, material_path, args.stdout)
             return 1
     else:
-        notes = f"# {meta.title}\n\n{build_header(meta)}\n{extractive_keypoints(meta, segments)}\n"
+        notes = f"{build_header(meta)}\n{extractive_keypoints(meta, segments)}\n"
     emit(notes, output or notes_path, args.stdout)
     return 0
 

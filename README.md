@@ -32,7 +32,7 @@ Agent akan menjalankan:
 yt-to-md "https://www.youtube.com/watch?v=VIDEO_ID"
 ```
 
-Hasilnya `output/<judul>-<id>.transkrip.md`, berisi metadata, chapter, format catatan, dan transkrip lengkap ber-timestamp. Agent membaca file itu lalu menulis catatan ke `output/<judul>-<id>.md`.
+Hasilnya `output/<judul>-<id>.transkrip.md`, berisi transkrip lengkap yang dibagi per chapter (atau per 5 menit) dalam paragraf yang rapi. Agent membaca file itu lalu menulis catatan ke `output/<judul>-<id>.md`.
 
 ### Opsi
 - `-o catatan.md`: lokasi file hasil.
@@ -41,7 +41,7 @@ Hasilnya `output/<judul>-<id>.transkrip.md`, berisi metadata, chapter, format ca
 - `--sub-langs id,en`: prioritas bahasa subtitle. Jika tidak ada, dipakai bahasa yang tersedia.
 - `--cookies chrome`: pakai sesi YouTube Anda jika IP diblokir (lihat di bawah).
 
-Stdout hanya berisi lokasi file atau isi hasil. Progres dan error masuk ke stderr. Exit code: `0` sukses, `1` gagal, `2` argumen salah.
+Stdout hanya berisi lokasi file atau isi hasil. Progres, petunjuk untuk agent, dan error masuk ke stderr. Exit code: `0` sukses, `1` gagal, `2` argumen salah.
 
 ### Jika YouTube memblokir IP
 

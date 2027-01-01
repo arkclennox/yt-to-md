@@ -3,7 +3,7 @@
 **Tujuan:** agent AI (Claude Code, Codex, Gemini CLI, dll.) memakai yt-to-md langsung. Tool mengambil bahan, agent yang merangkum, tanpa API key.
 
 ## Perilaku
-- Default: simpan `output/<judul>-<id>.transkrip.md` berisi metadata, chapter, format catatan, dan transkrip lengkap ber-timestamp (tidak dipotong).
+- Default: simpan `output/<judul>-<id>.transkrip.md` berisi metadata dan transkrip lengkap (tidak dipotong), dibagi per chapter atau per 5 menit dalam paragraf yang berakhir di ujung kalimat. Petunjuk format catatan dicetak ke stderr agar file tetap bersih.
 - Stdout hanya berisi lokasi file; dengan `--stdout` berisi seluruh bahan dan tidak menulis file. Progres dan error ke stderr. Exit code: 0 sukses, 1 gagal, 2 argumen salah.
 - Format catatan: isi video lengkap yang dirapikan per topik dalam paragraf pendek; bukan ringkasan, tanpa tabel, timestamp, atau komentar tambahan.
 - `--ai`: rangkum lewat Gemini/OpenAI. API tidak pernah dipanggil tanpa flag ini. Jika satu penyedia gagal, coba yang lain; jika semua gagal, simpan bahan dan keluar dengan kode 1.
