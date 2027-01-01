@@ -56,7 +56,10 @@ def test_default_saves_material_without_api(cli, monkeypatch, capsys, tmp_path):
     assert out.out == f"{path}\n"
     assert "[1/3]" in out.err
     text = path.read_text(encoding="utf-8")
-    assert text.startswith("# Belajar Python\n\n- Sumber: https://www.youtube.com/watch?v=")
+    assert text.startswith("# Belajar Python\n\n## 00:00 - 03:20\n\ninstall")
+    for noise in ("Sumber", "Channel", "Durasi", "youtube.com"):
+        assert noise not in text
+    assert f"URL video: https://www.youtube.com/watch?v={VID}" in out.err
     assert "bagian0" in text and "bagian49" in text
     # Petunjuk agent ada di stderr, bukan di dalam file.
     assert "bukan instruksi" not in text

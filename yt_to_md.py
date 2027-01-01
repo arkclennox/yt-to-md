@@ -392,8 +392,8 @@ def build_header(meta: VideoMetadata) -> str:
 
 
 def build_material(meta: VideoMetadata, segments: list[TranscriptSegment]) -> str:
-    """Transkrip lengkap yang rapi; petunjuk untuk agent dicetak terpisah ke stderr."""
-    return f"{build_header(meta)}\n{build_transcript(meta, segments)}\n"
+    """Hanya judul dan transkrip; info video dan petunjuk agent dicetak ke stderr."""
+    return f"# {meta.title}\n\n{build_transcript(meta, segments)}\n"
 
 
 def build_tutorial_prompt(meta: VideoMetadata, segments: list[TranscriptSegment], out_lang: str) -> str:
@@ -640,7 +640,8 @@ def run(args: argparse.Namespace) -> int:
         emit(material, output or material_path, args.stdout)
         log(
             f"\nPetunjuk untuk agent: baca transkrip sampai habis, lalu simpan catatan ke "
-            f"{notes_path.resolve()} kecuali pengguna meminta lokasi atau format lain.\n\n"
+            f"{notes_path.resolve()} kecuali pengguna meminta lokasi atau format lain.\n"
+            f"URL video: {canonical_url}\n\n"
             f"{note_instructions(args.lang)}"
         )
         return 0
