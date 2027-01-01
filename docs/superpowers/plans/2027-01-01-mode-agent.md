@@ -7,7 +7,7 @@
 ## Tugas
 - [x] 1. CLI: `build_material(meta, segments, out_lang, notes_path) -> str`, `summarize(prompt) -> tuple[str, str]`, `main(argv=None) -> int`, flag `--ai`, `--no-ai`, `--stdout`.
 - [x] 2. Petunjuk: `SKILL.md`, `AGENTS.md`, `README.md`.
-- [ ] 3. Uji dengan video YouTube asli (tertahan: IP diblokir YouTube saat pengujian).
+- [x] 3. Uji dengan video YouTube asli.
 
 ## Fokus tinjauan
 - API key ada di lingkungan tanpa `--ai`: API tidak dipanggil.
