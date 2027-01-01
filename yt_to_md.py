@@ -11,7 +11,6 @@ import argparse
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -218,6 +217,19 @@ def pick_subtitle(info: dict[str, Any], languages: list[str]) -> tuple[str, bool
     return (auto[0], True) if auto else None
 
 
+def to_netscape(text: str) -> str:
+    """Terima file Netscape apa adanya, atau ubah isi header Cookie yang disalin dari browser."""
+    if "\t" in text or text.startswith(("# Netscape", "# HTTP Cookie")):
+        return text
+    header = re.sub(r"^\s*cookie:\s*", "", text, flags=re.IGNORECASE)
+    pairs = [part.strip().partition("=") for part in header.split(";") if part.strip()]
+    if not pairs or any(not sep or re.search(r"\s", name + value) for name, sep, value in pairs):
+        # Isi file sengaja tidak ditampilkan karena setara dengan akses login.
+        raise ValueError("Isi file cookies tidak dikenali. Pakai format Netscape atau isi header Cookie.")
+    lines = [f".youtube.com\tTRUE\t/\tTRUE\t0\t{name}\t{value}" for name, _, value in pairs]
+    return "# Netscape HTTP Cookie File\n" + "\n".join(lines) + "\n"
+
+
 def cookie_args(cookies: str, workdir: Path) -> list[str]:
     if cookies.lower() in COOKIE_BROWSERS:
         return ["--cookies-from-browser", cookies.lower()]
@@ -228,7 +240,9 @@ def cookie_args(cookies: str, workdir: Path) -> list[str]:
             f"({', '.join(sorted(COOKIE_BROWSERS))}): {cookies}"
         )
     # yt-dlp menulis ulang file cookies; pakai salinan agar file pengguna tidak berubah.
-    return ["--cookies", str(shutil.copyfile(source, workdir / "cookies.txt"))]
+    copied = workdir / "cookies.txt"
+    copied.write_text(to_netscape(source.read_text(encoding="utf-8-sig")), encoding="utf-8")
+    return ["--cookies", str(copied)]
 
 
 def run_yt_dlp(args: list[str]) -> str:

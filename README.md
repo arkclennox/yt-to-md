@@ -51,7 +51,20 @@ Coba lagi nanti atau dari jaringan lain. Jika tetap diblokir, Anda bisa memakai 
 yt-to-md "URL" --cookies chrome
 ```
 
-Nilainya nama browser (`chrome`, `safari`, `firefox`, `edge`, `brave`, dan lainnya) atau file `cookies.txt` format Netscape. Cookies dibaca `yt-dlp` di komputer Anda dan hanya dipakai jika opsi ini ditulis.
+Nilainya nama browser (`chrome`, `safari`, `firefox`, `edge`, `brave`, dan lainnya) atau lokasi file cookies. Cookies dibaca `yt-dlp` di komputer Anda dan hanya dipakai jika opsi ini ditulis.
+
+Untuk memasukkan cookies secara manual:
+
+1. Buka youtube.com dalam keadaan login, buka DevTools, lalu tab **Network**.
+2. Muat ulang halaman, pilih permintaan `www.youtube.com`, lalu salin nilai `cookie` di **Request Headers**.
+3. Simpan ke file dan jalankan (contoh macOS):
+
+   ```bash
+   (umask 077; pbpaste > ~/yt-cookies.txt)
+   yt-to-md "URL" --cookies ~/yt-cookies.txt
+   ```
+
+File `cookies.txt` format Netscape juga diterima. Jangan menempelkan cookies ke chat agent.
 
 **Risiko:** YouTube bisa membatasi akun yang dipakai, jadi sebaiknya gunakan akun cadangan. File `cookies.txt` setara dengan akses login; jangan dibagikan atau di-commit.
 

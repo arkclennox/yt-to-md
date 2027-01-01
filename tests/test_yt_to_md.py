@@ -217,14 +217,14 @@ def test_parse_json3():
 
 def test_cookie_args(tmp_path):
     source = tmp_path / "cookies.txt"
-    source.write_text("isi")
+    source.write_text("# Netscape HTTP Cookie File\n")
     work = tmp_path / "kerja"
     work.mkdir()
     assert y.cookie_args("Chrome", work) == ["--cookies-from-browser", "chrome"]
     flag, copied = y.cookie_args(str(source), work)
     # yt-dlp menulis ulang file cookies, jadi yang diberikan harus salinan.
     assert flag == "--cookies" and y.Path(copied) != source
-    assert y.Path(copied).read_text() == "isi"
+    assert y.Path(copied).read_text() == "# Netscape HTTP Cookie File\n"
     with pytest.raises(ValueError):
         y.cookie_args(str(tmp_path / "tidak-ada.txt"), work)
 
@@ -262,3 +262,29 @@ def test_unreadable_browser_cookies_explains_permission(cli, monkeypatch, capsys
     monkeypatch.setattr(y.subprocess, "run", lambda *a, **k: Proc())
     assert cli([VID, "--cookies", "chrome"]) == 1
     assert "Full Disk Access" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("prefix", ["", "Cookie: ", "cookie:\n"])
+def test_pasted_cookie_header_loads_in_yt_dlp(tmp_path, prefix):
+    from yt_dlp.cookies import YoutubeDLCookieJar
+
+    source = tmp_path / "tempel.txt"
+    source.write_text(prefix + "SID=abc; __Secure-3PSID=x=y==; PREF=tz=Asia.Jakarta\n")
+    work = tmp_path / "kerja"
+    work.mkdir()
+    jar = YoutubeDLCookieJar(y.cookie_args(str(source), work)[1])
+    jar.load()
+    assert {c.name: c.value for c in jar} == {
+        "SID": "abc", "__Secure-3PSID": "x=y==", "PREF": "tz=Asia.Jakarta",
+    }
+    assert {c.domain for c in jar} == {".youtube.com"}
+    assert jar.get_cookie_header("https://www.youtube.com/watch") is not None
+
+
+@pytest.mark.parametrize("text", ["", "bukan cookie"])
+def test_bad_cookie_file_rejected_without_echo(tmp_path, text):
+    source = tmp_path / "c.txt"
+    source.write_text(text)
+    with pytest.raises(ValueError) as exc:
+        y.cookie_args(str(source), tmp_path)
+    assert "bukan cookie" not in str(exc.value)
