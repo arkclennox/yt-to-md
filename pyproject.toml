@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "yt-to-md"
+version = "0.1.0"
+description = "Ekstrak poin penting materi dari video tutorial YouTube ke Markdown tanpa mengunduh video."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "youtube-transcript-api>=1.0.0",
+    "yt-dlp>=2024.12.0",
+]
+
+[project.scripts]
+yt-to-md = "yt_to_md:main"
+
+[tool.setuptools]
+py-modules = ["yt_to_md"]
