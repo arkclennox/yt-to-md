@@ -248,6 +248,12 @@ def run_yt_dlp(args: list[str]) -> str:
         message = errors[-1] if errors else f"yt-dlp gagal (exit {proc.returncode})"
         if "not a bot" in message or "429" in message:
             raise BlockedError(message)
+        if "could not find" in message and "cookies database" in message:
+            # yt-dlp memakai pesan yang sama saat macOS menolak akses ke folder browser.
+            message += (
+                "\nBrowser itu belum pernah dipakai, atau sistem menolak akses terminal ke datanya "
+                "(macOS: Privacy & Security > Full Disk Access). Alternatif: --cookies cookies.txt"
+            )
         raise RuntimeError(message)
     return proc.stdout
 

@@ -252,3 +252,13 @@ def test_cookies_bot_check_still_blocked(cli, monkeypatch, capsys):
     assert cli([VID, "--cookies", "chrome"]) == 1
     out = capsys.readouterr()
     assert out.out == "" and "YouTube memblokir" in out.err
+
+
+def test_unreadable_browser_cookies_explains_permission(cli, monkeypatch, capsys):
+    class Proc:
+        returncode, stdout = 1, ""
+        stderr = 'ERROR: could not find chrome cookies database in "/x"'
+
+    monkeypatch.setattr(y.subprocess, "run", lambda *a, **k: Proc())
+    assert cli([VID, "--cookies", "chrome"]) == 1
+    assert "Full Disk Access" in capsys.readouterr().err
