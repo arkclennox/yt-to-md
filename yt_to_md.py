@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import math
 import os
 import re
 import subprocess
@@ -24,7 +23,6 @@ from typing import Any
 
 
 VIDEO_ID_RE = re.compile(r"[A-Za-z0-9_-]{11}")
-SECTION_SECONDS = 300
 SENTENCE_ENDS = (".", "?", "!", "。", "？", "！")
 # Penanda suara seperti [Music]; kode seperti arr[i] atau [0] tidak ikut terhapus.
 SOUND_TAG_RE = re.compile(r"(?<!\S)\[[^\W\d_][^\W\d_ ]{2,}(?: [^\W\d_]+)*\](?!\S)")
@@ -307,28 +305,17 @@ def fetch_with_cookies(
         return meta, parse_json3(json.loads(files[0].read_text(encoding="utf-8")))
 
 
-def build_sections(meta: VideoMetadata, end: float) -> list[tuple[float, str]]:
-    """Judul bagian dari chapter video, atau per 5 menit jika tidak ada chapter."""
-    if meta.chapters:
-        return [
-            (float(ch.get("start_time") or 0), " ".join(str(ch.get("title") or "Bagian").split()))
-            for ch in meta.chapters
-        ]
-    return [
-        (float(start), f"{format_timestamp(start)} - {format_timestamp(min(start + SECTION_SECONDS, end))}")
-        for start in range(0, max(1, math.ceil(end)), SECTION_SECONDS)
-    ]
-
-
 def build_transcript(meta: VideoMetadata, segments: list[TranscriptSegment]) -> str:
-    """Susun transkrip utuh menjadi bagian dan paragraf yang berakhir di ujung kalimat."""
+    """Susun transkrip utuh menjadi paragraf, dengan judul hanya jika video punya chapter."""
     words: list[tuple[float, str]] = []
     for seg in segments:
         parts = SOUND_TAG_RE.sub(" ", seg.text).split()
         words += [(seg.start + seg.duration * i / len(parts), word) for i, word in enumerate(parts)]
 
-    end = max([meta.duration, *(seg.start + seg.duration for seg in segments)])
-    sections = build_sections(meta, end)
+    sections = [
+        (float(ch.get("start_time") or 0), " ".join(str(ch.get("title") or "Bagian").split()))
+        for ch in meta.chapters
+    ]
     blocks: list[str] = []
     paragraph: list[str] = []
     length = 0  # panjang paragraf berjalan

@@ -32,7 +32,7 @@ Agent akan menjalankan:
 yt-to-md "https://www.youtube.com/watch?v=VIDEO_ID"
 ```
 
-Hasilnya `output/<judul>-<id>.transkrip.md`, hanya berisi judul dan transkrip lengkap yang dibagi per chapter (atau per 5 menit) dalam paragraf yang rapi. Agent membaca file itu lalu menulis catatan ke `output/<judul>-<id>.md`.
+Hasilnya `output/<judul>-<id>.transkrip.md`, hanya berisi judul dan transkrip lengkap dalam paragraf yang rapi, dengan judul bagian jika video punya chapter. Agent membaca file itu lalu menulis catatan ke `output/<judul>-<id>.md`.
 
 ### Opsi
 - `-o catatan.md`: lokasi file hasil.
