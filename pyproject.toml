@@ -18,3 +18,10 @@ yt-to-md = "yt_to_md:main"
 
 [tool.setuptools]
 py-modules = ["yt_to_md"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
