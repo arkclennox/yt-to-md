@@ -1,0 +1,20 @@
+# Desain: mode agent tanpa API
+
+**Tujuan:** agent AI (Claude Code, Codex, Gemini CLI, dll.) memakai yt-to-md langsung. Tool mengambil bahan, agent yang merangkum, tanpa API key.
+
+## Perilaku
+- Default: simpan `output/<judul>-<id>.transkrip.md` berisi metadata, chapter, format catatan, dan transkrip lengkap ber-timestamp (tidak dipotong).
+- Stdout hanya berisi lokasi file; dengan `--stdout` berisi seluruh bahan dan tidak menulis file. Progres dan error ke stderr. Exit code: 0 sukses, 1 gagal, 2 argumen salah.
+- `--ai`: rangkum lewat Gemini/OpenAI. API tidak pernah dipanggil tanpa flag ini. Jika satu penyedia gagal, coba yang lain; jika semua gagal, simpan bahan dan keluar dengan kode 1.
+- `--no-ai`: mode ekstraktif lokal lama.
+- Catatan jadi disimpan di `output/<judul>-<id>.md`.
+- URL tanpa `https://` diterima; ID video di nama file mencegah saling menimpa.
+- Petunjuk agent: `SKILL.md` dan `AGENTS.md`. README memuat instalasi.
+
+## Bukan tujuan
+Server MCP, unduh video/audio, transkripsi video tanpa subtitle.
+
+## Pendekatan
+1. **CLI + skill (dipilih):** jalan di agent mana pun yang punya terminal, paling dekat dengan kode sekarang.
+2. Server MCP: untuk agent tanpa terminal, tetapi perlu konfigurasi per aplikasi.
+3. Skill saja: lebih kecil, tetapi pengambilan transkrip tidak konsisten.
